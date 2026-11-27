@@ -3,6 +3,8 @@
 
     const COLS = 13, ROWS = 11, T = 60;
     const EMPTY = 0, WALL = 1, BRICK = 2;
+    const ITEM_ICON = { bomb: '💣', fire: '🔥', speed: '👟', life: '❤️', kick: '🦶', remote: '📡', shield: '🛡️', pass: '👻' };
+    const ITEM_LABEL = { bomb: 'BOMB+', fire: 'FIRE+', speed: 'SPEED+', life: '1UP', kick: 'KICK', remote: 'REMOTE', shield: 'SHIELD', pass: 'BOMB PASS' };
     const DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
     const FUSE = 2.4, BLAST = 0.5;
 
@@ -13,7 +15,7 @@
 
     let grid, bombs, flames, items, enemies, player, exit, particles = [];
     let level = 1, lives = 3, score = 0, state = 'menu', stateTimer = 0;
-    let timeLeft = 0, shake = 0, hurryUp = false;
+    let timeLeft = 0, shake = 0, hurryUp = false, floaters = [], combo = 0, comboTimer = 0, theme = -1;
     const STAGE_TIME = 180;
     const held = [];
     const store = {
@@ -60,9 +62,11 @@
         place: () => tone(220, 0.08, 'square', 0.1),
         boom: () => { noise(0.45, 0.35); tone(90, 0.4, 'sine', 0.3, -60); },
         pickup: () => { tone(660, 0.08); setTimeout(() => tone(990, 0.12), 70); },
-        kill: () => tone(500, 0.2, 'sawtooth', 0.1, -400),
+        kill: (n = 1) => tone(500 + (n - 1) * 150, 0.2, 'sawtooth', 0.1, -400),
         die: () => tone(400, 0.9, 'triangle', 0.2, -350),
         clear: () => [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => tone(f, 0.15, 'square', 0.12), i * 110)),
+        kick: () => tone(160, 0.12, 'triangle', 0.2, 200),
+        shield: () => { tone(300, 0.3, 'sine', 0.2, 600); noise(0.2, 0.15); },
         hurry: () => [880, 660, 880, 660].forEach((f, i) => setTimeout(() => tone(f, 0.1), i * 120)),
     };
 
@@ -79,11 +83,11 @@
     const bombAt = (x, y) => bombs.find(b => b.x === x && b.y === y);
     const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
-    function walkable(x, y, forEnemy, ghost) {
+    function walkable(x, y, forEnemy, ghost, bombPass) {
         if (!inside(x, y)) return false;
         const cell = grid[key(x, y)];
         if (cell === WALL || (cell === BRICK && !ghost)) return false;
-        if (bombAt(x, y)) return false;
+        if (bombAt(x, y) && !bombPass) return false;
         if (forEnemy && flames.some(f => f.x === x && f.y === y)) return false;
         return true;
     }
@@ -112,7 +116,7 @@
     function tryMove(m, dir, forEnemy) {
         const [dx, dy] = DIRS[dir];
         m.dir = dir;
-        if (!walkable(m.tx + dx, m.ty + dy, forEnemy, m.ghost)) return false;
+        if (!walkable(m.tx + dx, m.ty + dy, forEnemy, m.ghost, m.bombPass)) return false;
         m.tx += dx; m.ty += dy; m.moving = true;
         return true;
     }
@@ -134,6 +138,10 @@
         exit = { i: bricks.pop(), open: false };
         const pool = ['bomb', 'bomb', 'fire', 'fire', 'speed'];
         if (level % 3 === 0) pool.push('life');
+        if (level >= 2) pool.push('kick');
+        if (level % 2 === 0) pool.push('shield');
+        if (level >= 3 && level % 3 !== 1) pool.push('remote');
+        if (level >= 4 && level % 2 === 1) pool.push('pass');
         pool.forEach(t => { if (bricks.length) items.set(bricks.pop(), { type: t, shown: false }); });
 
         const p = player;
@@ -142,6 +150,9 @@
         player.maxBombs = p ? p.maxBombs : 1;
         player.fire = p ? p.fire : 2;
         player.invuln = 2;
+        player.kick = !!p?.kick; player.remote = !!p?.remote; player.bombPass = !!p?.bombPass; player.shield = false;
+        const nextTheme = Math.floor((level - 1) / 4) % THEMES.length;
+        if (nextTheme !== theme) { theme = nextTheme; TILES = buildTiles(THEMES[theme]); }
 
         const far = shuffle(open.filter(([x, y]) => x + y > 7));
         const count = Math.min(3 + level, 10);
@@ -149,7 +160,7 @@
             const [x, y] = far.pop();
             spawnEnemy(x, y, level >= 3 && Math.random() < 0.2 ? 'ghost' : null);
         }
-        particles = []; timeLeft = STAGE_TIME; hurryUp = false;
+        particles = []; floaters = []; timeLeft = STAGE_TIME; hurryUp = false; combo = 0;
         hud();
     }
 
@@ -168,7 +179,7 @@
     function placeBomb() {
         const x = player.x, y = player.y;
         if (bombs.length >= player.maxBombs || bombAt(x, y)) return;
-        bombs.push({ x, y, t: FUSE, range: player.fire });
+        bombs.push({ x, y, t: FUSE, range: player.fire, remote: player.remote, slide: null, slideT: 0 });
         sfx.place();
     }
 
@@ -200,6 +211,28 @@
 
     function addFlame(x, y) { flames.push({ x, y, t: BLAST }); }
 
+    function detonate() {
+        const b = bombs.find(bb => bb.remote);
+        if (b) b.t = 0;
+    }
+
+    const KICK_SPEED = 9; // tiles per second
+    function kick(b, dir) { b.slide = DIRS[dir]; b.slideT = 0; sfx.kick(); }
+    function slideBomb(b, dt) {
+        if (!b.slide) return;
+        b.slideT += dt * KICK_SPEED;
+        while (b.slideT >= 1 && b.slide) {
+            const nx = b.x + b.slide[0], ny = b.y + b.slide[1];
+            const blocked = !walkable(nx, ny, false) || enemies.some(e => e.x === nx && e.y === ny) || (player.x === nx && player.y === ny);
+            if (blocked) { b.slide = null; b.slideT = 0; break; }
+            b.x = nx; b.y = ny; b.slideT -= 1;
+        }
+    }
+
+    function floatText(x, y, text, color = '#ffd76a') {
+        floaters.push({ x: x + 0.5, y: y + 0.3, text, color, t: 1.1 });
+    }
+
     // ---------- enemy AI ----------
     function enemyThink(e) {
         const options = Object.keys(DIRS).filter(d => walkable(e.x + DIRS[d][0], e.y + DIRS[d][1], true));
@@ -226,6 +259,10 @@
         if (score > best) { best = score; store.set('nqbomb.best', best); }
         $('best').textContent = best;
         $('mute').textContent = muted ? '🔇' : '🔊';
+        const powers = $('powers');
+        if (powers && player) {
+            powers.textContent = [player.kick && ITEM_ICON.kick, player.remote && ITEM_ICON.remote, player.shield && ITEM_ICON.shield, player.bombPass && ITEM_ICON.pass].filter(Boolean).join(' ') || '–';
+        }
     }
 
     function showOverlay(title, text, btn) {
@@ -243,6 +280,11 @@
 
     function die() {
         if (state !== 'play' || player.invuln > 0) return;
+        if (player.shield) {
+            player.shield = false; player.invuln = 2; sfx.shield(); shake = 8;
+            burst(player.px, player.py, '#7fe3ff', 18, 5); floatText(player.px, player.py, 'SHIELD!', '#7fe3ff');
+            return;
+        }
         state = 'dying'; stateTimer = 1.4; lives--;
         sfx.die(); burst(player.x, player.y, '#2b7bd6', 16, 4);
         hud();
@@ -252,6 +294,8 @@
         shake = Math.max(0, shake - dt * 40);
         for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.92; p.vy *= 0.92; p.t -= dt; }
         particles = particles.filter(p => p.t > 0);
+        for (const f of floaters) { f.y -= dt * 0.9; f.t -= dt; }
+        floaters = floaters.filter(f => f.t > 0);
         if (state === 'dying') {
             stateTimer -= dt;
             if (stateTimer <= 0) {
@@ -259,6 +303,7 @@
                 else {
                     player.maxBombs = Math.max(1, player.maxBombs - 1);
                     player.fire = Math.max(2, player.fire - 1);
+                    player.kick = player.remote = player.bombPass = false;
                     buildLevel(); state = 'play';
                 }
             }
@@ -286,7 +331,11 @@
         // player
         if (stepMover(player, dt)) {
             const dir = held[held.length - 1];
-            if (dir) tryMove(player, dir, false) || (player.dir = dir);
+            if (dir && !tryMove(player, dir, false)) {
+                player.dir = dir;
+                const [dx, dy] = DIRS[dir], b = bombAt(player.x + dx, player.y + dy);
+                if (b && player.kick && !b.slide) kick(b, dir);
+            }
         }
 
         // pick up
@@ -294,6 +343,11 @@
         const it = items.get(pi);
         if (it && it.shown) {
             items.delete(pi); score += 50; sfx.pickup();
+            floatText(player.x, player.y, ITEM_LABEL[it.type], '#9ff59f');
+            if (it.type === 'kick') player.kick = true;
+            if (it.type === 'remote') player.remote = true;
+            if (it.type === 'shield') player.shield = true;
+            if (it.type === 'pass') player.bombPass = true;
             if (it.type === 'bomb') player.maxBombs = Math.min(8, player.maxBombs + 1);
             if (it.type === 'fire') player.fire = Math.min(8, player.fire + 1);
             if (it.type === 'speed') player.speed = player.baseSpeed = Math.min(7, player.speed + 0.75);
@@ -305,7 +359,13 @@
         }
 
         // bombs
-        for (const b of [...bombs]) { b.t -= dt; if (b.t <= 0 && bombs.includes(b)) explode(b); }
+        for (const b of [...bombs]) {
+            slideBomb(b, dt);
+            if (!b.remote || b.t <= 0) b.t -= dt;
+            if (b.t <= 0 && bombs.includes(b)) explode(b);
+        }
+        comboTimer -= dt;
+        if (comboTimer <= 0) combo = 0;
 
         // flames
         for (const f of flames) f.t -= dt;
@@ -316,7 +376,10 @@
         for (const e of enemies) {
             if (stepMover(e, dt)) enemyThink(e);
             if (burning.has(key(e.x, e.y))) {
-                e.dead = true; score += e.points; sfx.kill();
+                combo = comboTimer > 0 ? combo + 1 : 1; comboTimer = 0.8;
+                const gained = e.points * combo;
+                e.dead = true; score += gained; sfx.kill(combo);
+                floatText(e.px, e.py, combo > 1 ? `+${gained} x${combo}` : `+${gained}`, combo > 1 ? '#ff9af0' : '#ffd76a');
                 burst(e.px, e.py, `hsl(${e.hue},70%,55%)`, 12, 4);
             }
             else if (Math.abs(e.px - player.px) + Math.abs(e.py - player.py) < 0.7) die();
@@ -328,13 +391,13 @@
 
     // ---------- render ----------
     function draw(now) {
-        ctx.fillStyle = '#3b7d47'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = THEMES[Math.max(0, theme)].ground[0]; ctx.fillRect(0, 0, canvas.width, canvas.height);
         if (!grid) return;
         ctx.save();
         if (shake > 0) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
         for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
             const i = key(x, y), X = x * T, Y = y * T;
-            if (grid[i] !== WALL) ctx.drawImage((x + y) % 2 ? TILES.grassA : TILES.grassB, X, Y);
+            if (grid[i] !== WALL) ctx.drawImage((x + y) % 2 ? TILES.groundA : TILES.groundB, X, Y);
             if (grid[i] === EMPTY && y > 0 && grid[key(x, y - 1)] !== EMPTY) { ctx.fillStyle = 'rgba(0,0,0,.22)'; ctx.fillRect(X, Y, T, 10); }
             if (i === exit.i && exit.open) drawExit(X, Y, now);
             const it = items.get(i);
@@ -351,6 +414,13 @@
             ctx.fillRect(p.x * T - 3, p.y * T - 3, 6, 6);
         }
         ctx.globalAlpha = 1;
+        ctx.font = '16px "Press Start 2P", system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        for (const f of floaters) {
+            ctx.globalAlpha = Math.min(1, f.t * 2);
+            ctx.fillStyle = '#000'; ctx.fillText(f.text, f.x * T + 2, f.y * T + 2);
+            ctx.fillStyle = f.color; ctx.fillText(f.text, f.x * T, f.y * T);
+        }
+        ctx.globalAlpha = 1;
         ctx.restore();
         if (state === 'play' && hurryUp && Math.floor(now / 400) % 2) banner('Hurry up!');
         if (state === 'clear') banner('Stage clear!');
@@ -362,39 +432,49 @@
         const c = document.createElement('canvas'); c.width = c.height = T;
         paint(c.getContext('2d')); return c;
     }
-    const rnd = (s => () => (s = (s * 16807) % 2147483647) / 2147483647)(42);
-    const TILES = {
-        grassA: makeTile(g => grass(g, '#3f8a4c', '#4a9a57')),
-        grassB: makeTile(g => grass(g, '#3a8146', '#459150')),
-        wall: makeTile(g => {
-            const grd = g.createLinearGradient(0, 0, T, T);
-            grd.addColorStop(0, '#9aa3c0'); grd.addColorStop(1, '#5b6283');
-            g.fillStyle = '#2b2f45'; g.fillRect(0, 0, T, T);
-            g.fillStyle = grd; roundRect(g, 3, 3, T - 6, T - 6, 8); g.fill();
-            g.fillStyle = 'rgba(255,255,255,.35)'; roundRect(g, 7, 6, T - 14, 8, 4); g.fill();
-            g.fillStyle = 'rgba(0,0,0,.25)'; roundRect(g, 7, T - 14, T - 14, 7, 4); g.fill();
-            g.fillStyle = 'rgba(255,255,255,.18)';
-            [[14, 24], [40, 30], [24, 40]].forEach(([x, y]) => { g.beginPath(); g.arc(x, y, 3, 0, 7); g.fill(); });
-        }),
-        brick: makeTile(g => {
-            g.fillStyle = '#5a2a12'; g.fillRect(0, 0, T, T);
-            const rows = 4, h = T / rows;
-            for (let r = 0; r < rows; r++) {
-                const off = r % 2 ? -T / 4 : 0;
-                for (let c = -1; c < 3; c++) {
-                    const x = off + c * T / 2 + 1.5, y = r * h + 1.5, w = T / 2 - 3, hh = h - 3;
-                    const shade = 0.85 + rnd() * 0.3;
-                    g.fillStyle = `rgb(${178 * shade | 0},${86 * shade | 0},${44 * shade | 0})`;
-                    g.fillRect(x, y, w, hh);
-                    g.fillStyle = 'rgba(255,220,180,.25)'; g.fillRect(x, y, w, 2);
-                    g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(x, y + hh - 2, w, 2);
+    const rnd = (seed => () => (seed = (seed * 16807) % 2147483647) / 2147483647)(42);
+    const THEMES = [
+        { name: 'Meadow', ground: ['#3f8a4c', '#3a8146'], blade: ['#4a9a57', '#459150'], wall: ['#9aa3c0', '#5b6283'], brick: [178, 86, 44] },
+        { name: 'Desert', ground: ['#d8b26a', '#cfa75f'], blade: ['#e6c482', '#c99c52'], wall: ['#c79a6b', '#7c5a3a'], brick: [190, 120, 70] },
+        { name: 'Ice', ground: ['#bfe3f0', '#b0d8e8'], blade: ['#e6f7ff', '#9fcde0'], wall: ['#7fa8d9', '#3d5f99'], brick: [120, 160, 200] },
+        { name: 'Lava', ground: ['#3a2a2e', '#33242a'], blade: ['#5a2a20', '#ff5a1f'], wall: ['#6b6070', '#2e2633'], brick: [120, 50, 40] },
+    ];
+    let TILES;
+    function buildTiles(th) {
+        return {
+            groundA: makeTile(g => grass(g, th.ground[0], th.blade[0])),
+            groundB: makeTile(g => grass(g, th.ground[1], th.blade[1])),
+            wall: makeTile(g => {
+                const grd = g.createLinearGradient(0, 0, T, T);
+                grd.addColorStop(0, th.wall[0]); grd.addColorStop(1, th.wall[1]);
+                g.fillStyle = '#1e2030'; g.fillRect(0, 0, T, T);
+                g.fillStyle = grd; roundRect(g, 3, 3, T - 6, T - 6, 8); g.fill();
+                g.fillStyle = 'rgba(255,255,255,.35)'; roundRect(g, 7, 6, T - 14, 8, 4); g.fill();
+                g.fillStyle = 'rgba(0,0,0,.25)'; roundRect(g, 7, T - 14, T - 14, 7, 4); g.fill();
+                g.fillStyle = 'rgba(255,255,255,.18)';
+                [[14, 24], [40, 30], [24, 40]].forEach(([x, y]) => { g.beginPath(); g.arc(x, y, 3, 0, 7); g.fill(); });
+            }),
+            brick: makeTile(g => {
+                const [r0, g0, b0] = th.brick;
+                g.fillStyle = `rgb(${r0 / 2 | 0},${g0 / 2 | 0},${b0 / 2 | 0})`; g.fillRect(0, 0, T, T);
+                const rows = 4, h = T / rows;
+                for (let r = 0; r < rows; r++) {
+                    const off = r % 2 ? -T / 4 : 0;
+                    for (let c = -1; c < 3; c++) {
+                        const x = off + c * T / 2 + 1.5, y = r * h + 1.5, w = T / 2 - 3, hh = h - 3;
+                        const shade = 0.85 + rnd() * 0.3;
+                        g.fillStyle = `rgb(${r0 * shade | 0},${g0 * shade | 0},${b0 * shade | 0})`;
+                        g.fillRect(x, y, w, hh);
+                        g.fillStyle = 'rgba(255,240,220,.25)'; g.fillRect(x, y, w, 2);
+                        g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(x, y + hh - 2, w, 2);
+                    }
                 }
-            }
-            const v = g.createLinearGradient(0, 0, 0, T);
-            v.addColorStop(0, 'rgba(255,255,255,.08)'); v.addColorStop(1, 'rgba(0,0,0,.2)');
-            g.fillStyle = v; g.fillRect(0, 0, T, T);
-        }),
-    };
+                const v = g.createLinearGradient(0, 0, 0, T);
+                v.addColorStop(0, 'rgba(255,255,255,.08)'); v.addColorStop(1, 'rgba(0,0,0,.2)');
+                g.fillStyle = v; g.fillRect(0, 0, T, T);
+            }),
+        };
+    }
     function grass(g, base, blade) {
         g.fillStyle = base; g.fillRect(0, 0, T, T);
         for (let i = 0; i < 26; i++) {
@@ -432,7 +512,7 @@
     }
     function drawItem(type, X, Y, now) {
         const bob = 3 * Math.sin(now / 200 + X), cx = X + T / 2, cy = Y + T / 2 + bob;
-        const col = { bomb: '#4a6fa5', fire: '#e8742a', speed: '#2fa3c9', life: '#d6455d' }[type];
+        const col = { bomb: '#4a6fa5', fire: '#e8742a', speed: '#2fa3c9', life: '#d6455d', kick: '#8e6bd6', remote: '#3fae6a', shield: '#4fc3e8', pass: '#9a9aae' }[type];
         shadow(X + T / 2, Y + T - 10, 16, 0.25);
         const g = ctx.createLinearGradient(0, cy - 20, 0, cy + 20);
         g.addColorStop(0, '#fff'); g.addColorStop(0.15, col); g.addColorStop(1, '#00000060');
@@ -440,11 +520,12 @@
         ctx.fillStyle = g; ctx.globalAlpha = 0.5; roundRect(ctx, cx - 20, cy - 20, 40, 40, 9); ctx.fill(); ctx.globalAlpha = 1;
         ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; roundRect(ctx, cx - 20, cy - 20, 40, 40, 9); ctx.stroke();
         ctx.font = '24px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText({ bomb: '💣', fire: '🔥', speed: '👟', life: '❤️' }[type], cx, cy + 2);
+        ctx.fillText(ITEM_ICON[type], cx, cy + 2);
     }
     function drawBomb(b, now) {
-        const cx = b.x * T + T / 2, cy = b.y * T + T / 2 + 2;
-        const urgent = b.t < 0.8, s = 1 + (urgent ? 0.12 : 0.06) * Math.sin(now / (urgent ? 35 : 110));
+        const ox = b.slide ? b.slide[0] * Math.min(1, b.slideT) * T : 0, oy = b.slide ? b.slide[1] * Math.min(1, b.slideT) * T : 0;
+        const cx = b.x * T + T / 2 + ox, cy = b.y * T + T / 2 + 2 + oy;
+        const urgent = !b.remote && b.t < 0.8, s = 1 + (urgent ? 0.12 : 0.06) * Math.sin(now / (urgent ? 35 : 110));
         shadow(cx, cy + 18, 18 * s, 0.35);
         const g = ctx.createRadialGradient(cx - 7, cy - 7, 2, cx, cy, 22 * s);
         g.addColorStop(0, urgent && Math.floor(now / 80) % 2 ? '#ff6b5a' : '#5d6378'); g.addColorStop(0.5, '#1d2030'); g.addColorStop(1, '#07080d');
@@ -499,6 +580,11 @@
             ctx.save(); ctx.translate(cx, cy); ctx.rotate((1.4 - stateTimer) * 8); ctx.translate(-cx, -cy);
         } else shadow(cx, player.py * T + T - 6, 15, 0.35);
         const [dx, dy] = DIRS[player.dir];
+        if (player.shield && state !== 'dying') {
+            const a = ctx.createRadialGradient(cx, cy, 10, cx, cy, 34);
+            a.addColorStop(0, 'rgba(127,227,255,0)'); a.addColorStop(0.8, `rgba(127,227,255,${0.25 + 0.15 * Math.sin(now / 150)})`); a.addColorStop(1, 'rgba(127,227,255,0)');
+            ctx.fillStyle = a; ctx.beginPath(); ctx.arc(cx, cy, 34, 0, 7); ctx.fill();
+        }
         // feet
         ctx.fillStyle = '#2a2e45';
         roundRect(ctx, cx - 13, cy + 17 + step * 2, 11, 7, 3); ctx.fill();
@@ -550,6 +636,7 @@
         else if (e.code === 'Space') { if (state === 'play') placeBomb(); e.preventDefault(); }
         else if (e.code === 'Enter' && state !== 'play') start();
         else if (e.code === 'KeyM') toggleMute();
+        else if ((e.code === 'KeyX' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') && state === 'play') detonate();
         else if (e.code === 'KeyP') {
             if (state === 'play') { state = 'paused'; showOverlay('Paused', 'Take a breather.', 'Resume'); }
             else if (state === 'paused') start();
@@ -566,11 +653,27 @@
         ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => btn.addEventListener(ev, () => release(btn.dataset.dir)));
     });
     $('tbomb').addEventListener('pointerdown', e => { e.preventDefault(); if (state === 'play') placeBomb(); });
+    $('tdet')?.addEventListener('pointerdown', e => { e.preventDefault(); if (state === 'play') detonate(); });
+
+    // ---------- gamepad ----------
+    const padPrev = {};
+    function pollGamepad() {
+        const pad = navigator.getGamepads?.()[0];
+        if (!pad) return;
+        const ax = pad.axes[0] || 0, ay = pad.axes[1] || 0, b = i => !!pad.buttons[i]?.pressed;
+        const want = { up: ay < -0.5 || b(12), down: ay > 0.5 || b(13), left: ax < -0.5 || b(14), right: ax > 0.5 || b(15) };
+        for (const d of Object.keys(want)) { if (want[d] && !padPrev[d]) press(d); if (!want[d] && padPrev[d]) release(d); padPrev[d] = want[d]; }
+        const edge = (i, fn) => { const p = b(i); if (p && !padPrev['b' + i]) fn(); padPrev['b' + i] = p; };
+        edge(0, () => (state === 'play' ? placeBomb() : start()));
+        edge(1, () => state === 'play' && detonate());
+        edge(9, () => { if (state === 'play') { state = 'paused'; showOverlay('Paused', 'Take a breather.', 'Resume'); } else start(); });
+    }
 
     // ---------- loop ----------
     let last = performance.now();
     function frame(now) {
         const dt = Math.min(0.05, (now - last) / 1000); last = now;
+        if (typeof navigator !== 'undefined') pollGamepad();
         update(dt); draw(now);
         requestAnimationFrame(frame);
     }

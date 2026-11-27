@@ -8,6 +8,7 @@
             <span>Score <b id="score">0</b></span>
             <span>Bombs <b id="bombs">1</b></span>
             <span>Fire <b id="fire">2</b></span>
+            <span>Power <b id="powers">–</b></span>
             <span>Time <b id="time">3:00</b></span>
             <span>Best <b id="best">{{ auth()->user()?->best_score ?? 0 }}</b></span>
             <button id="mute" aria-label="Toggle sound">🔊</button>
@@ -16,14 +17,14 @@
             <canvas id="game" width="780" height="660"></canvas>
             <div id="overlay">
                 <h2 id="overlay-title">NQ Bomb</h2>
-                <p id="overlay-text">Clear every enemy, then find the hidden exit.</p>
+                <p id="overlay-text">Clear every enemy, then find the hidden exit. New worlds every 4 levels — chain kills for combo points!</p>
                 <button id="start" class="btn btn-primary">Press Enter / Tap to start</button>
                 @guest
                     <p class="overlay-note"><a href="{{ route('login') }}">Log in</a> to save your score to the leaderboard.</p>
                 @endguest
             </div>
         </div>
-        <p class="help">Move: Arrow keys / WASD &nbsp;·&nbsp; Bomb: Space &nbsp;·&nbsp; Pause: P &nbsp;·&nbsp; Mute: M</p>
+        <p class="help">Move: Arrow keys / WASD &nbsp;·&nbsp; Bomb: Space &nbsp;·&nbsp; Detonate (remote): X / Shift &nbsp;·&nbsp; Pause: P &nbsp;·&nbsp; Mute: M &nbsp;·&nbsp; Gamepad supported</p>
         <div id="touch">
             <div class="pad">
                 <button data-dir="up">▲</button>
@@ -31,7 +32,10 @@
                 <button data-dir="down">▼</button>
                 <button data-dir="right">▶</button>
             </div>
-            <button id="tbomb">💣</button>
+            <div class="actions">
+                <button id="tdet" aria-label="Detonate">📡</button>
+                <button id="tbomb" aria-label="Drop bomb">💣</button>
+            </div>
         </div>
     </div>
 @endsection
