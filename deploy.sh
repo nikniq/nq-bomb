@@ -4,6 +4,7 @@
 # Usage: ./deploy.sh [command] [options]
 #   (no command) | deploy [branch]   Deploy origin/<branch> (default: main)
 #   rollback                         Return to the commit before the last deploy
+#   migrate                          Back up the database and run pending migrations only
 #   down [message]                   Enable maintenance mode
 #   up                               Disable maintenance mode
 #   status                           Show deploy history and app status
@@ -170,13 +171,30 @@ cmd_rollback() {
     echo "${c_green}✓ Rolled back to $(git rev-parse --short HEAD)${c_off}"
 }
 
+cmd_migrate() {
+    acquire_lock
+    trap 'rm -f "$LOCK"' EXIT
+    has_vendor || die "vendor/ missing — run ./deploy.sh first."
+    if [[ $(env_val DB_CONNECTION) == sqlite ]]; then
+        local db; db=$(env_val DB_DATABASE); db=${db:-database/database.sqlite}
+        [[ -f $db ]] || touch "$db"
+    fi
+    step "Pending migrations"; artisan migrate:status | grep -i pending | sed 's/^/   /' || echo "   none"
+    step "Backing up database"; backup_database
+    step "Running migrations"; artisan migrate --force
+    ./cx.sh cache >/dev/null
+    record MIGRATED
+    echo "${c_green}✓ Migrations complete${c_off}"
+}
+
 case "${1:-deploy}" in
     deploy)   shift || true; cmd_deploy "${1:-main}" ;;
     rollback) cmd_rollback ;;
+    migrate)  cmd_migrate ;;
     down)     shift; maintenance_down "${1:-}" ;;
     up)       maintenance_up; echo "Site is live." ;;
     status)   step "Recent deploys"; tail -10 "$HISTORY" 2>/dev/null | sed 's/^/   /' || echo "   none"; ./cx.sh status ;;
-    help|-h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
+    help|-h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
     -*)       die "Unknown option $1 (see ./deploy.sh help)" ;;
     *)        cmd_deploy "$1" ;;   # ./deploy.sh <branch>
 esac
