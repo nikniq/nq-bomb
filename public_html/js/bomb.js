@@ -15,7 +15,7 @@
 
     let grid, bombs, flames, items, enemies, player, exit, particles = [];
     let level = 1, lives = 3, score = 0, state = 'menu', stateTimer = 0;
-    let timeLeft = 0, shake = 0, hurryUp = false, floaters = [], combo = 0, comboTimer = 0, theme = -1, freezeT = 0;
+    let timeLeft = 0, shake = 0, hurryUp = false, floaters = [], combo = 0, comboTimer = 0, theme = -1, freezeT = 0, portals = [];
     const STAGE_TIME = 180;
     const held = [];
     const store = {
@@ -67,6 +67,7 @@
         clear: () => [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => tone(f, 0.15, 'square', 0.12), i * 110)),
         kick: () => tone(160, 0.12, 'triangle', 0.2, 200),
         shield: () => { tone(300, 0.3, 'sine', 0.2, 600); noise(0.2, 0.15); },
+        warp: () => tone(300, 0.25, 'sine', 0.15, 900),
         hurry: () => [880, 660, 880, 660].forEach((f, i) => setTimeout(() => tone(f, 0.1), i * 120)),
     };
 
@@ -155,6 +156,12 @@
         const nextTheme = Math.floor((level - 1) / 4) % THEMES.length;
         if (nextTheme !== theme) { theme = nextTheme; TILES = buildTiles(THEMES[theme]); }
 
+        portals = [];
+        if (level >= 6) {
+            const spots = shuffle(open.filter(([x, y]) => x + y > 4));
+            const a = spots.pop(), b = spots.find(([x, y]) => Math.abs(x - a[0]) + Math.abs(y - a[1]) >= 8);
+            if (a && b) { portals = [key(a[0], a[1]), key(b[0], b[1])]; open.splice(0, open.length, ...open.filter(([x, y]) => !portals.includes(key(x, y)))); }
+        }
         const far = shuffle(open.filter(([x, y]) => x + y > 7));
         const bossLevel = level % 5 === 0;
         if (bossLevel) {
@@ -165,7 +172,8 @@
         const count = bossLevel ? 3 : Math.min(3 + level, 10);
         for (let i = 0; i < count && far.length; i++) {
             const [x, y] = far.pop();
-            spawnEnemy(x, y, level >= 3 && Math.random() < 0.2 ? 'ghost' : null);
+            const roll = Math.random();
+            spawnEnemy(x, y, level >= 3 && roll < 0.2 ? 'ghost' : level >= 4 && roll < 0.35 ? 'splitter' : null);
         }
         particles = []; floaters = []; timeLeft = STAGE_TIME; hurryUp = false; combo = 0; freezeT = 0;
         if (level % 5 === 0) floatText(6, 5, 'BOSS STAGE!', '#ff5a4f');
@@ -181,6 +189,12 @@
             e.hp = e.maxHp = 3 + Math.floor(level / 5);
             e.points = 1000 * Math.floor(level / 5);
             enemies.push(e); return;
+        }
+        if (kind === 'splitter' || kind === 'mini') {
+            const e = makeMover(x, y, kind === 'mini' ? 3.4 : 2.2);
+            e.smart = false; e.ghost = false; e.splitter = kind === 'splitter'; e.mini = kind === 'mini';
+            e.hue = 140; e.points = kind === 'mini' ? 150 : 250;
+            enemies.push(e); return e;
         }
         const speed = ghost ? 1.6 : kind === 'fast' ? 4 : (smart ? 2.6 : 2) + level * 0.15;
         const e = makeMover(x, y, speed);
@@ -354,6 +368,14 @@
             }
         }
 
+        const here = key(player.x, player.y);
+        if (player.warpLock !== undefined && player.warpLock !== here) player.warpLock = undefined; // stepped off
+        if (!player.moving && player.warpLock === undefined && portals.includes(here)) {
+            const to = portals[1 - portals.indexOf(here)];
+            burst(player.x, player.y, '#b48cff', 12, 4);
+            player.x = player.tx = player.px = to % COLS; player.y = player.ty = player.py = to / COLS | 0;
+            player.warpLock = to; sfx.warp(); burst(player.x, player.y, '#b48cff', 12, 4);
+        }
         // pick up
         const pi = key(player.x, player.y);
         const it = items.get(pi);
@@ -374,6 +396,7 @@
         if (exit.open && pi === exit.i && enemies.length === 0) {
             state = 'clear'; stateTimer = 1.5; sfx.clear();
             score += Math.max(0, Math.ceil(timeLeft)) * 5; // time bonus
+            if (!grid.includes(BRICK)) { score += 1000; floatText(player.x, player.y - 0.5, 'DEMOLITION +1000', '#ffd76a'); }
         }
 
         // bombs
@@ -396,6 +419,7 @@
         for (const e of enemies) {
             e.hurt = Math.max(0, (e.hurt || 0) - dt);
             if (freezeT <= 0 && stepMover(e, dt)) enemyThink(e);
+            if (e.invuln > 0) { e.invuln -= dt; continue; }
             if (burning.has(key(e.x, e.y)) && e.boss && e.hp > 1) {
                 if (e.hurt <= 0) {
                     e.hp--; e.hurt = 1.2; shake = 10; sfx.kill(1);
@@ -409,8 +433,16 @@
                 e.dead = true; score += gained; sfx.kill(combo);
                 floatText(e.px, e.py, combo > 1 ? `+${gained} x${combo}` : `+${gained}`, combo > 1 ? '#ff9af0' : '#ffd76a');
                 burst(e.px, e.py, `hsl(${e.hue},70%,55%)`, 12, 4);
+                if (e.splitter) e.split = true;
             }
             else if (Math.abs(e.px - player.px) + Math.abs(e.py - player.py) < 0.7) die();
+        }
+        for (const e of enemies.filter(en => en.split)) {
+            // splits into two quick minis on neighbouring open tiles, outside the current flames
+            const spots = Object.values(DIRS).map(([dx, dy]) => [e.x + dx, e.y + dy])
+                .filter(([x, y]) => walkable(x, y, true) && !burning.has(key(x, y)));
+            spots.slice(0, 2).forEach(([x, y]) => { const m = spawnEnemy(x, y, 'mini'); m.invuln = 0.6; });
+            if (spots.length) floatText(e.px, e.py - 0.4, 'SPLIT!', '#7dff9a');
         }
         enemies = enemies.filter(e => !e.dead);
         if (burning.has(pi)) die();
@@ -428,6 +460,7 @@
             if (grid[i] !== WALL) ctx.drawImage((x + y) % 2 ? TILES.groundA : TILES.groundB, X, Y);
             if (grid[i] === EMPTY && y > 0 && grid[key(x, y - 1)] !== EMPTY) { ctx.fillStyle = 'rgba(0,0,0,.22)'; ctx.fillRect(X, Y, T, 10); }
             if (i === exit.i && exit.open) drawExit(X, Y, now);
+            if (portals.includes(i)) drawPortal(X, Y, now);
             const it = items.get(i);
             if (it && it.shown && grid[i] === EMPTY) drawItem(it.type, X, Y, now);
             if (grid[i] === WALL) drawWall(X, Y);
@@ -539,6 +572,14 @@
             ctx.beginPath(); ctx.arc(cx, cy, 8 + i * 5, now / 300 + i * 2, now / 300 + i * 2 + 2.5); ctx.stroke();
         }
     }
+    function drawPortal(X, Y, now) {
+        const cx = X + T / 2, cy = Y + T / 2;
+        for (let k = 3; k > 0; k--) {
+            ctx.strokeStyle = `hsla(${270 + k * 15},90%,${55 + k * 8}%,${0.35 + 0.2 * k})`; ctx.lineWidth = 3;
+            ctx.beginPath(); ctx.ellipse(cx, cy, 8 + k * 6 + 2 * Math.sin(now / 150 + k), (8 + k * 6) * 0.6, now / 600 * (k % 2 ? 1 : -1), 0, 7); ctx.stroke();
+        }
+        ctx.fillStyle = '#e6d6ff'; ctx.beginPath(); ctx.arc(cx, cy, 4, 0, 7); ctx.fill();
+    }
     function drawItem(type, X, Y, now) {
         const bob = 3 * Math.sin(now / 200 + X), cx = X + T / 2, cy = Y + T / 2 + bob;
         const col = { bomb: '#4a6fa5', fire: '#e8742a', speed: '#2fa3c9', life: '#d6455d', kick: '#8e6bd6', remote: '#3fae6a', shield: '#4fc3e8', pass: '#9a9aae', freeze: '#8fd8ff', coin: '#e0a800' }[type];
@@ -582,6 +623,7 @@
             ctx.save(); ctx.translate(cx, cy); ctx.scale(1.45, 1.45); ctx.translate(-cx, -cy);
             if (e.hurt > 0 && Math.floor(now / 70) % 2) ctx.globalAlpha = 0.35;
         }
+        if (e.mini) { ctx.save(); ctx.translate(cx, cy + 6); ctx.scale(0.65, 0.65); ctx.translate(-cx, -cy - 6); }
         if (freezeT > 0) ctx.filter = 'hue-rotate(180deg) saturate(.5) brightness(1.3)';
         shadow(cx, e.py * T + T - 8, 17, e.ghost ? 0.12 : 0.3);
         if (e.ghost) ctx.globalAlpha = 0.55 + 0.25 * Math.sin(now / 200);
@@ -604,6 +646,8 @@
             ctx.beginPath(); ctx.moveTo(cx - 12, cy - 15); ctx.lineTo(cx - 3, cy - 11); ctx.moveTo(cx + 12, cy - 15); ctx.lineTo(cx + 3, cy - 11); ctx.stroke();
         }
         ctx.filter = 'none';
+        if (e.mini) ctx.restore();
+        if (e.splitter) { ctx.strokeStyle = '#0a3d1c'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(cx, cy - 24); ctx.lineTo(cx - 3, cy - 12); ctx.lineTo(cx + 3, cy - 4); ctx.stroke(); }
         if (e.boss) { // crown
             ctx.fillStyle = '#ffd76a'; ctx.beginPath();
             ctx.moveTo(cx - 12, cy - 22); ctx.lineTo(cx - 12, cy - 32); ctx.lineTo(cx - 6, cy - 26); ctx.lineTo(cx, cy - 34);
