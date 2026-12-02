@@ -3,8 +3,8 @@
 
     const COLS = 13, ROWS = 11, T = 60;
     const EMPTY = 0, WALL = 1, BRICK = 2;
-    const ITEM_ICON = { bomb: '💣', fire: '🔥', speed: '👟', life: '❤️', kick: '🦶', remote: '📡', shield: '🛡️', pass: '👻' };
-    const ITEM_LABEL = { bomb: 'BOMB+', fire: 'FIRE+', speed: 'SPEED+', life: '1UP', kick: 'KICK', remote: 'REMOTE', shield: 'SHIELD', pass: 'BOMB PASS' };
+    const ITEM_ICON = { bomb: '💣', fire: '🔥', speed: '👟', life: '❤️', kick: '🦶', remote: '📡', shield: '🛡️', pass: '👻', freeze: '❄️', coin: '🪙' };
+    const ITEM_LABEL = { bomb: 'BOMB+', fire: 'FIRE+', speed: 'SPEED+', life: '1UP', kick: 'KICK', remote: 'REMOTE', shield: 'SHIELD', pass: 'BOMB PASS', freeze: 'FREEZE!', coin: '+100' };
     const DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
     const FUSE = 2.4, BLAST = 0.5;
 
@@ -15,7 +15,7 @@
 
     let grid, bombs, flames, items, enemies, player, exit, particles = [];
     let level = 1, lives = 3, score = 0, state = 'menu', stateTimer = 0;
-    let timeLeft = 0, shake = 0, hurryUp = false, floaters = [], combo = 0, comboTimer = 0, theme = -1;
+    let timeLeft = 0, shake = 0, hurryUp = false, floaters = [], combo = 0, comboTimer = 0, theme = -1, freezeT = 0;
     const STAGE_TIME = 180;
     const held = [];
     const store = {
@@ -142,6 +142,7 @@
         if (level % 2 === 0) pool.push('shield');
         if (level >= 3 && level % 3 !== 1) pool.push('remote');
         if (level >= 4 && level % 2 === 1) pool.push('pass');
+        if (level >= 2) pool.push('freeze');
         pool.forEach(t => { if (bricks.length) items.set(bricks.pop(), { type: t, shown: false }); });
 
         const p = player;
@@ -155,18 +156,32 @@
         if (nextTheme !== theme) { theme = nextTheme; TILES = buildTiles(THEMES[theme]); }
 
         const far = shuffle(open.filter(([x, y]) => x + y > 7));
-        const count = Math.min(3 + level, 10);
+        const bossLevel = level % 5 === 0;
+        if (bossLevel) {
+            const spot = far.sort((a, b) => (b[0] + b[1]) - (a[0] + a[1])).shift();
+            if (spot) spawnEnemy(spot[0], spot[1], 'boss');
+            shuffle(far);
+        }
+        const count = bossLevel ? 3 : Math.min(3 + level, 10);
         for (let i = 0; i < count && far.length; i++) {
             const [x, y] = far.pop();
             spawnEnemy(x, y, level >= 3 && Math.random() < 0.2 ? 'ghost' : null);
         }
-        particles = []; floaters = []; timeLeft = STAGE_TIME; hurryUp = false; combo = 0;
+        particles = []; floaters = []; timeLeft = STAGE_TIME; hurryUp = false; combo = 0; freezeT = 0;
+        if (level % 5 === 0) floatText(6, 5, 'BOSS STAGE!', '#ff5a4f');
         hud();
     }
 
     function spawnEnemy(x, y, kind) {
         const smart = kind === 'fast' || (!kind && Math.random() < Math.min(0.15 * (level - 1), 0.6));
         const ghost = kind === 'ghost';
+        if (kind === 'boss') {
+            const e = makeMover(x, y, 1.8 + level * 0.05);
+            e.smart = true; e.ghost = false; e.boss = true; e.hue = 330; e.hurt = 0;
+            e.hp = e.maxHp = 3 + Math.floor(level / 5);
+            e.points = 1000 * Math.floor(level / 5);
+            enemies.push(e); return;
+        }
         const speed = ghost ? 1.6 : kind === 'fast' ? 4 : (smart ? 2.6 : 2) + level * 0.15;
         const e = makeMover(x, y, speed);
         e.smart = smart; e.ghost = ghost;
@@ -196,12 +211,13 @@
                     grid[i] = EMPTY; score += 10;
                     burst(x, y, '#a0522d', 10, 3);
                     if (items.has(i)) items.get(i).shown = true;
+                    else if (i !== exit.i && Math.random() < 0.12) items.set(i, { type: 'coin', shown: true, fresh: true });
                     if (exit.i === i) exit.open = true;
                     addFlame(x, y);
                     break;
                 }
                 // flames destroy uncovered power-ups
-                if (items.has(i) && items.get(i).shown) items.delete(i);
+                if (items.has(i) && items.get(i).shown && !items.get(i).fresh) items.delete(i);
                 addFlame(x, y);
                 const other = bombAt(x, y);
                 if (other) { other.t = Math.min(other.t, 0.05); break; }
@@ -352,6 +368,8 @@
             if (it.type === 'fire') player.fire = Math.min(8, player.fire + 1);
             if (it.type === 'speed') player.speed = player.baseSpeed = Math.min(7, player.speed + 0.75);
             if (it.type === 'life') lives++;
+            if (it.type === 'coin') score += 50;
+            if (it.type === 'freeze') { freezeT = 5; sfx.shield(); }
         }
         if (exit.open && pi === exit.i && enemies.length === 0) {
             state = 'clear'; stateTimer = 1.5; sfx.clear();
@@ -371,11 +389,21 @@
         for (const f of flames) f.t -= dt;
         flames = flames.filter(f => f.t > 0);
         const burning = new Set(flames.map(f => key(f.x, f.y)));
+        if (!flames.length) for (const v of items.values()) v.fresh = false;
+        freezeT = Math.max(0, freezeT - dt);
 
         // enemies
         for (const e of enemies) {
-            if (stepMover(e, dt)) enemyThink(e);
-            if (burning.has(key(e.x, e.y))) {
+            e.hurt = Math.max(0, (e.hurt || 0) - dt);
+            if (freezeT <= 0 && stepMover(e, dt)) enemyThink(e);
+            if (burning.has(key(e.x, e.y)) && e.boss && e.hp > 1) {
+                if (e.hurt <= 0) {
+                    e.hp--; e.hurt = 1.2; shake = 10; sfx.kill(1);
+                    floatText(e.px, e.py, `BOSS ${e.hp}/${e.maxHp}`, '#ff5a4f');
+                    burst(e.px, e.py, '#ff5a4f', 10, 4);
+                }
+            }
+            else if (burning.has(key(e.x, e.y))) {
                 combo = comboTimer > 0 ? combo + 1 : 1; comboTimer = 0.8;
                 const gained = e.points * combo;
                 e.dead = true; score += gained; sfx.kill(combo);
@@ -424,6 +452,7 @@
         ctx.restore();
         if (state === 'play' && hurryUp && Math.floor(now / 400) % 2) banner('Hurry up!');
         if (state === 'clear') banner('Stage clear!');
+        if (state === 'play' && freezeT > 0) { ctx.fillStyle = `rgba(140,210,255,${0.12 * Math.min(1, freezeT)})`; ctx.fillRect(0, 0, canvas.width, canvas.height); }
         if (state === 'dying' && lives > 0) banner('Ouch!');
     }
 
@@ -512,7 +541,7 @@
     }
     function drawItem(type, X, Y, now) {
         const bob = 3 * Math.sin(now / 200 + X), cx = X + T / 2, cy = Y + T / 2 + bob;
-        const col = { bomb: '#4a6fa5', fire: '#e8742a', speed: '#2fa3c9', life: '#d6455d', kick: '#8e6bd6', remote: '#3fae6a', shield: '#4fc3e8', pass: '#9a9aae' }[type];
+        const col = { bomb: '#4a6fa5', fire: '#e8742a', speed: '#2fa3c9', life: '#d6455d', kick: '#8e6bd6', remote: '#3fae6a', shield: '#4fc3e8', pass: '#9a9aae', freeze: '#8fd8ff', coin: '#e0a800' }[type];
         shadow(X + T / 2, Y + T - 10, 16, 0.25);
         const g = ctx.createLinearGradient(0, cy - 20, 0, cy + 20);
         g.addColorStop(0, '#fff'); g.addColorStop(0.15, col); g.addColorStop(1, '#00000060');
@@ -549,6 +578,11 @@
     }
     function drawEnemy(e, now) {
         const cx = e.px * T + T / 2, bob = 2 * Math.sin(now / 120 + e.x), cy = e.py * T + T / 2 + bob;
+        if (e.boss) {
+            ctx.save(); ctx.translate(cx, cy); ctx.scale(1.45, 1.45); ctx.translate(-cx, -cy);
+            if (e.hurt > 0 && Math.floor(now / 70) % 2) ctx.globalAlpha = 0.35;
+        }
+        if (freezeT > 0) ctx.filter = 'hue-rotate(180deg) saturate(.5) brightness(1.3)';
         shadow(cx, e.py * T + T - 8, 17, e.ghost ? 0.12 : 0.3);
         if (e.ghost) ctx.globalAlpha = 0.55 + 0.25 * Math.sin(now / 200);
         const body = ctx.createLinearGradient(0, cy - 24, 0, cy + 18);
@@ -568,6 +602,16 @@
         if (e.smart) { // angry brows
             ctx.strokeStyle = '#111'; ctx.lineWidth = 2.5;
             ctx.beginPath(); ctx.moveTo(cx - 12, cy - 15); ctx.lineTo(cx - 3, cy - 11); ctx.moveTo(cx + 12, cy - 15); ctx.lineTo(cx + 3, cy - 11); ctx.stroke();
+        }
+        ctx.filter = 'none';
+        if (e.boss) { // crown
+            ctx.fillStyle = '#ffd76a'; ctx.beginPath();
+            ctx.moveTo(cx - 12, cy - 22); ctx.lineTo(cx - 12, cy - 32); ctx.lineTo(cx - 6, cy - 26); ctx.lineTo(cx, cy - 34);
+            ctx.lineTo(cx + 6, cy - 26); ctx.lineTo(cx + 12, cy - 32); ctx.lineTo(cx + 12, cy - 22); ctx.closePath(); ctx.fill();
+            ctx.restore();
+            const w = 50, hx = cx - w / 2, hy = e.py * T - 22;
+            ctx.fillStyle = '#000a'; ctx.fillRect(hx, hy, w, 6);
+            ctx.fillStyle = '#ff5a4f'; ctx.fillRect(hx, hy, w * e.hp / e.maxHp, 6);
         }
         ctx.globalAlpha = 1;
     }

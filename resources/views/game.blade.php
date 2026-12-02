@@ -17,7 +17,7 @@
             <canvas id="game" width="780" height="660"></canvas>
             <div id="overlay">
                 <h2 id="overlay-title">NQ Bomb</h2>
-                <p id="overlay-text">Clear every enemy, then find the hidden exit. New worlds every 4 levels — chain kills for combo points!</p>
+                <p id="overlay-text">Clear every enemy, then find the hidden exit. New worlds every 4 levels, a boss every 5th. Chain kills for combos, grab coins, and freeze enemies with ❄️!</p>
                 <button id="start" class="btn btn-primary">Press Enter / Tap to start</button>
                 @guest
                     <p class="overlay-note"><a href="{{ route('login') }}">Log in</a> to save your score to the leaderboard.</p>
