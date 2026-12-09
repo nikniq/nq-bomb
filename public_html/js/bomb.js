@@ -16,6 +16,7 @@
     let grid, bombs, flames, items, enemies, player, exit, particles = [];
     let level = 1, lives = 3, score = 0, state = 'menu', stateTimer = 0;
     let timeLeft = 0, shake = 0, hurryUp = false, floaters = [], combo = 0, comboTimer = 0, theme = -1, freezeT = 0, portals = [];
+    let barrels = new Set(), debris = [], rings = [], toasts = [];
     let curse = null, curseT = 0, stats = null, introT = 0, ambient = [], trail = [];
     const newStats = () => ({ kills: 0, bricks: 0, coins: 0, bestCombo: 0, bosses: 0 });
     const STAGE_TIME = 180;
@@ -165,6 +166,7 @@
         if (level >= 5 && level % 2 === 0) pool.push('pierce');
         if (level >= 3) pool.push('mystery');
         pool.forEach(t => { if (bricks.length) items.set(bricks.pop(), { type: t, shown: false }); });
+        barrels = new Set(level >= 2 ? bricks.splice(0, Math.min(2 + (level >> 1), 7)) : []);
 
         const p = player;
         player = makeMover(1, 1, p ? p.baseSpeed : 4);
@@ -229,7 +231,7 @@
     // ---------- bombs & fire ----------
     function placeBomb() {
         const x = player.x, y = player.y;
-        if (bombs.length >= player.maxBombs || bombAt(x, y)) return;
+        if (bombs.filter(bb => !bb.barrel).length >= player.maxBombs || bombAt(x, y)) return;
         bombs.push({ x, y, t: FUSE, range: player.fire, remote: player.remote, pierce: player.pierce, slide: null, slideT: 0 });
         sfx.place();
     }
@@ -237,6 +239,7 @@
     function explode(b) {
         bombs.splice(bombs.indexOf(b), 1);
         sfx.boom(); shake = Math.min(12, shake + 6);
+        rings.push({ x: b.x, y: b.y, t: 0.45, r: b.range });
         burst(b.x, b.y, '#ffd76a', 14, 5);
         addFlame(b.x, b.y);
         for (const [dx, dy] of Object.values(DIRS)) {
@@ -249,7 +252,12 @@
                     if (items.has(i)) items.get(i).shown = true;
                     else if (i !== exit.i && Math.random() < 0.12) items.set(i, { type: 'coin', shown: true, fresh: true });
                     if (exit.i === i) exit.open = true;
-                    addFlame(x, y); stats.bricks++;
+                    addFlame(x, y); stats.bricks++; shatter(x, y);
+                    if (barrels.delete(i)) {
+                        bombs.push({ x, y, t: 0.15, range: 2, barrel: true, slide: null, slideT: 0 });
+                        floatText(x, y, 'KABOOM!', '#ff7a3d');
+                        if (enemies.some(e => Math.abs(e.x - x) + Math.abs(e.y - y) <= 2)) achieve('barrel');
+                    }
                     if (b.pierce) continue;
                     break;
                 }
@@ -289,6 +297,26 @@
         p.vx = [8, 45, -10, 5][k] * (0.5 + Math.random()); p.vy = [12, 6, 35, -30][k] * (0.6 + Math.random() * 0.8);
         p.color = ['255,250,200', '240,210,150', '255,255,255', '255,140,40'][k];
         return p;
+    }
+
+    // ---------- achievements (saved per browser) ----------
+    const ACHIEVEMENTS = {
+        first: 'First Blood', combo3: 'Triple Threat', combo5: 'Chain Master', boss: 'Giant Slayer',
+        demolition: 'Wrecking Crew', coins10: 'Treasure Hunter', level10: 'Veteran', gamble: 'Feeling Lucky', barrel: 'Powder Keg', daily: 'Daily Grinder',
+    };
+    let unlocked = new Set(); try { unlocked = new Set(JSON.parse(store.get('nqbomb.ach', '[]'))); } catch { /* ignore */ }
+    function achieve(id) {
+        if (unlocked.has(id)) return;
+        unlocked.add(id); store.set('nqbomb.ach', JSON.stringify([...unlocked]));
+        toasts.push({ text: ACHIEVEMENTS[id], t: 3 });
+        [784, 988, 1318].forEach((f, n) => setTimeout(() => tone(f, 0.12, 'triangle', 0.12), n * 90));
+    }
+    /** Brick shards that tumble and fall with gravity. */
+    function shatter(x, y) {
+        const c = THEMES[Math.max(0, theme)].brick;
+        for (let n = 0; n < 7; n++) {
+            debris.push({ x: x + 0.5, y: y + 0.5, vx: (Math.random() - 0.5) * 5, vy: -2 - Math.random() * 3, rot: Math.random() * 7, vr: (Math.random() - 0.5) * 14, s: 5 + Math.random() * 7, t: 0.9, color: `rgb(${c.map(v => v * (0.7 + Math.random() * 0.4) | 0)})` });
+        }
     }
 
     /** Mystery box: usually a reward, sometimes a short curse. */
@@ -347,6 +375,7 @@
     function start(daily = false) {
         if (state === 'menu' || state === 'over') {
             dailySeed = daily === true ? todaySeed() : null;
+            if (dailySeed !== null) achieve('daily');
             level = 1; lives = 3; score = 0; player = null; stats = newStats();
             buildLevel(); state = 'play';
         } else if (state === 'paused') state = 'play';
@@ -368,6 +397,15 @@
     function update(dt) {
         shake = Math.max(0, shake - dt * 40);
         introT = Math.max(0, introT - dt);
+        for (const d of debris) { d.x += d.vx * dt; d.y += d.vy * dt; d.vy += 14 * dt; d.rot += d.vr * dt; d.t -= dt; }
+        debris = debris.filter(d => d.t > 0);
+        for (const g of rings) g.t -= dt;
+        rings = rings.filter(g => g.t > 0);
+        for (const q of toasts) q.t -= dt;
+        toasts = toasts.filter(q => q.t > 0);
+        if (player && state === 'play' && player.moving && Math.random() < dt * 10) {
+            particles.push({ x: player.px + 0.5, y: player.py + 0.9, vx: (Math.random() - 0.5) * 0.8, vy: -0.4, t: 0.35, color: 'rgba(230,220,200,.5)' });
+        }
         for (let n = 0; n < ambient.length; n++) {
             const a = ambient[n]; a.x += a.vx * dt; a.y += a.vy * dt; a.ph += dt * 2;
             if (a.y > canvas.height + 10 || a.y < -10 || a.x > canvas.width + 10 || a.x < -10) ambient[n] = spawnAmbient(false);
@@ -442,7 +480,8 @@
             if (it.type === 'pass') player.bombPass = true;
             if (it.type === 'bomb') player.maxBombs = Math.min(8, player.maxBombs + 1);
             if (it.type === 'fire') player.fire = Math.min(8, player.fire + 1);
-            if (it.type === 'coin') stats.coins++;
+            if (it.type === 'coin' && ++stats.coins >= 10) achieve('coins10');
+            if (it.type === 'mystery') achieve('gamble');
             if (it.type === 'pierce') player.pierce = true;
             if (it.type === 'mystery') mystery();
             if (it.type === 'speed') player.baseSpeed = Math.min(7, player.baseSpeed + 0.75); if (curse !== "slow") player.speed = player.baseSpeed;
@@ -453,7 +492,8 @@
         if (exit.open && pi === exit.i && enemies.length === 0) {
             state = 'clear'; stateTimer = 1.5; sfx.clear();
             score += Math.max(0, Math.ceil(timeLeft)) * 5; // time bonus
-            if (!grid.includes(BRICK)) { score += 1000; floatText(player.x, player.y - 0.5, 'DEMOLITION +1000', '#ffd76a'); }
+            if (level >= 10) achieve('level10');
+            if (!grid.includes(BRICK)) { achieve('demolition'); score += 1000; floatText(player.x, player.y - 0.5, 'DEMOLITION +1000', '#ffd76a'); }
         }
 
         // bombs
@@ -492,7 +532,7 @@
                 floatText(e.px, e.py, combo > 1 ? `+${gained} x${combo}` : `+${gained}`, combo > 1 ? '#ff9af0' : '#ffd76a');
                 burst(e.px, e.py, `hsl(${e.hue},70%,55%)`, 12, 4);
                 if (e.splitter) e.split = true;
-                stats.kills++; stats.bestCombo = Math.max(stats.bestCombo, combo); if (e.boss) stats.bosses++;
+                stats.kills++; achieve('first'); if (combo >= 3) achieve('combo3'); if (combo >= 5) achieve('combo5'); if (e.boss) achieve('boss'); stats.bestCombo = Math.max(stats.bestCombo, combo); if (e.boss) stats.bosses++;
             }
             else if (Math.abs(e.px - player.px) + Math.abs(e.py - player.py) < 0.7) die();
         }
@@ -523,7 +563,7 @@
             const it = items.get(i);
             if (it && it.shown && grid[i] === EMPTY) drawItem(it.type, X, Y, now);
             if (grid[i] === WALL) drawWall(X, Y);
-            if (grid[i] === BRICK) drawBrick(X, Y);
+            if (grid[i] === BRICK) { if (barrels.has(i)) drawBarrel(X, Y, now); else drawBrick(X, Y); }
         }
         for (const b of bombs) drawBomb(b, now);
         for (const f of flames) drawFlame(f);
@@ -532,6 +572,17 @@
         ctx.globalAlpha = 1;
         drawPlayer(now);
         drawLighting(now);
+        for (const g of rings) {
+            const k = 1 - g.t / 0.45, cx = g.x * T + T / 2, cy = g.y * T + T / 2;
+            ctx.strokeStyle = `rgba(255,230,170,${g.t * 1.6})`; ctx.lineWidth = 6 * (1 - k) + 1;
+            ctx.beginPath(); ctx.arc(cx, cy, T * (0.4 + k * (g.r + 0.6)), 0, 7); ctx.stroke();
+        }
+        for (const d of debris) {
+            ctx.save(); ctx.globalAlpha = Math.min(1, d.t * 2); ctx.translate(d.x * T, d.y * T); ctx.rotate(d.rot);
+            ctx.fillStyle = d.color; ctx.fillRect(-d.s / 2, -d.s / 2, d.s, d.s * 0.7);
+            ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(-d.s / 2, d.s * 0.1, d.s, d.s * 0.25);
+            ctx.restore();
+        }
         for (const p of particles) {
             ctx.globalAlpha = Math.min(1, p.t * 2); ctx.fillStyle = p.color;
             ctx.fillRect(p.x * T - 3, p.y * T - 3, 6, 6);
@@ -546,6 +597,16 @@
         ctx.globalAlpha = 1;
         ctx.restore();
         drawVignette();
+        toasts.forEach((q, n) => {
+            const a = Math.min(1, q.t * 2, (3 - q.t) * 4), w = 300, x = canvas.width - w - 14, y = 14 + n * 58;
+            ctx.save(); ctx.globalAlpha = a; ctx.translate((1 - a) * 40, 0);
+            ctx.fillStyle = 'rgba(14,12,26,.88)'; roundRect(ctx, x, y, w, 48, 10); ctx.fill();
+            ctx.strokeStyle = '#ffd76a'; ctx.lineWidth = 2; roundRect(ctx, x, y, w, 48, 10); ctx.stroke();
+            ctx.font = '22px system-ui'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillText('🏆', x + 12, y + 25);
+            ctx.font = '8px "Press Start 2P", system-ui'; ctx.fillStyle = '#9aa0b8'; ctx.fillText('ACHIEVEMENT', x + 48, y + 16);
+            ctx.font = '11px "Press Start 2P", system-ui'; ctx.fillStyle = '#ffd76a'; ctx.fillText(q.text.toUpperCase(), x + 48, y + 33);
+            ctx.restore();
+        });
         if (introT > 0 && state === 'play') stageCard(introT);
         if (state === 'play' && hurryUp && Math.floor(now / 400) % 2) banner('Hurry up!');
         if (state === 'clear') banner('Stage clear!');
@@ -620,6 +681,18 @@
 
     function drawWall(X, Y) { ctx.drawImage(TILES.wall, X, Y); }
     function drawBrick(X, Y) { ctx.drawImage(TILES.brick, X, Y); }
+    function drawBarrel(X, Y, now) {
+        drawBrick(X, Y);
+        const cx = X + T / 2, cy = Y + T / 2;
+        shadow(cx, Y + T - 8, 16, 0.3);
+        const g = ctx.createLinearGradient(cx - 17, 0, cx + 17, 0);
+        g.addColorStop(0, '#7a1410'); g.addColorStop(0.45, '#e0402f'); g.addColorStop(1, '#5a0d0a');
+        ctx.fillStyle = g; roundRect(ctx, cx - 17, cy - 21, 34, 42, 8); ctx.fill();
+        ctx.fillStyle = '#3a3e52'; ctx.fillRect(cx - 17, cy - 12, 34, 4); ctx.fillRect(cx - 17, cy + 8, 34, 4);
+        ctx.fillStyle = '#ffd23f'; ctx.beginPath(); ctx.moveTo(cx, cy - 7); ctx.lineTo(cx + 7, cy + 5); ctx.lineTo(cx - 7, cy + 5); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#111'; ctx.font = 'bold 9px system-ui'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('!', cx, cy + 1);
+        if (Math.floor(now / 500 + X) % 4 === 0) { ctx.fillStyle = 'rgba(255,255,255,.25)'; roundRect(ctx, cx - 12, cy - 19, 6, 38, 3); ctx.fill(); }
+    }
     function drawExit(X, Y, now) {
         const locked = enemies.length > 0, cx = X + T / 2, cy = Y + T / 2;
         ctx.fillStyle = '#2a2140'; roundRect(ctx, X + 6, Y + 6, T - 12, T - 12, 8); ctx.fill();
