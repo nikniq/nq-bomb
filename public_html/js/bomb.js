@@ -3,8 +3,8 @@
 
     const COLS = 13, ROWS = 11, T = 60;
     const EMPTY = 0, WALL = 1, BRICK = 2;
-    const ITEM_ICON = { bomb: '💣', fire: '🔥', speed: '👟', life: '❤️', kick: '🦶', remote: '📡', shield: '🛡️', pass: '👻', freeze: '❄️', coin: '🪙' };
-    const ITEM_LABEL = { bomb: 'BOMB+', fire: 'FIRE+', speed: 'SPEED+', life: '1UP', kick: 'KICK', remote: 'REMOTE', shield: 'SHIELD', pass: 'BOMB PASS', freeze: 'FREEZE!', coin: '+100' };
+    const ITEM_ICON = { bomb: '💣', fire: '🔥', speed: '👟', life: '❤️', kick: '🦶', remote: '📡', shield: '🛡️', pass: '👻', freeze: '❄️', coin: '🪙', pierce: '🗡️', mystery: '❓' };
+    const ITEM_LABEL = { bomb: 'BOMB+', fire: 'FIRE+', speed: 'SPEED+', life: '1UP', kick: 'KICK', remote: 'REMOTE', shield: 'SHIELD', pass: 'BOMB PASS', freeze: 'FREEZE!', coin: '+100', pierce: 'PIERCE', mystery: '?' };
     const DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
     const FUSE = 2.4, BLAST = 0.5;
 
@@ -16,6 +16,8 @@
     let grid, bombs, flames, items, enemies, player, exit, particles = [];
     let level = 1, lives = 3, score = 0, state = 'menu', stateTimer = 0;
     let timeLeft = 0, shake = 0, hurryUp = false, floaters = [], combo = 0, comboTimer = 0, theme = -1, freezeT = 0, portals = [];
+    let curse = null, curseT = 0, stats = null, introT = 0, ambient = [], trail = [];
+    const newStats = () => ({ kills: 0, bricks: 0, coins: 0, bestCombo: 0, bosses: 0 });
     const STAGE_TIME = 180;
     const held = [];
     const store = {
@@ -123,7 +125,23 @@
     }
 
     // ---------- level ----------
+    let dailySeed = null;
+    /** Seeded PRNG so every player gets the same Daily Challenge layout. */
+    function mulberry32(a) {
+        return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+    }
+    function todaySeed() {
+        const d = new Date().toISOString().slice(0, 10);
+        let h = 2166136261; for (const c of d) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+        return h >>> 0;
+    }
     function buildLevel() {
+        if (dailySeed === null) return generateLevel();
+        const random = Math.random;
+        Math.random = mulberry32(dailySeed + level * 7919);
+        try { generateLevel(); } finally { Math.random = random; }
+    }
+    function generateLevel() {
         grid = new Array(COLS * ROWS).fill(EMPTY);
         bombs = []; flames = []; items = new Map(); enemies = [];
         for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
@@ -144,6 +162,8 @@
         if (level >= 3 && level % 3 !== 1) pool.push('remote');
         if (level >= 4 && level % 2 === 1) pool.push('pass');
         if (level >= 2) pool.push('freeze');
+        if (level >= 5 && level % 2 === 0) pool.push('pierce');
+        if (level >= 3) pool.push('mystery');
         pool.forEach(t => { if (bricks.length) items.set(bricks.pop(), { type: t, shown: false }); });
 
         const p = player;
@@ -152,7 +172,8 @@
         player.maxBombs = p ? p.maxBombs : 1;
         player.fire = p ? p.fire : 2;
         player.invuln = 2;
-        player.kick = !!p?.kick; player.remote = !!p?.remote; player.bombPass = !!p?.bombPass; player.shield = false;
+        player.kick = !!p?.kick; player.remote = !!p?.remote; player.bombPass = !!p?.bombPass; player.pierce = !!p?.pierce; player.shield = false;
+        curse = null; curseT = 0;
         const nextTheme = Math.floor((level - 1) / 4) % THEMES.length;
         if (nextTheme !== theme) { theme = nextTheme; TILES = buildTiles(THEMES[theme]); }
 
@@ -175,7 +196,8 @@
             const roll = Math.random();
             spawnEnemy(x, y, level >= 3 && roll < 0.2 ? 'ghost' : level >= 4 && roll < 0.35 ? 'splitter' : null);
         }
-        particles = []; floaters = []; timeLeft = STAGE_TIME; hurryUp = false; combo = 0; freezeT = 0;
+        particles = []; floaters = []; introT = 2; trail = [];
+        ambient = Array.from({ length: 40 }, () => spawnAmbient(true)); timeLeft = STAGE_TIME; hurryUp = false; combo = 0; freezeT = 0;
         if (level % 5 === 0) floatText(6, 5, 'BOSS STAGE!', '#ff5a4f');
         hud();
     }
@@ -208,7 +230,7 @@
     function placeBomb() {
         const x = player.x, y = player.y;
         if (bombs.length >= player.maxBombs || bombAt(x, y)) return;
-        bombs.push({ x, y, t: FUSE, range: player.fire, remote: player.remote, slide: null, slideT: 0 });
+        bombs.push({ x, y, t: FUSE, range: player.fire, remote: player.remote, pierce: player.pierce, slide: null, slideT: 0 });
         sfx.place();
     }
 
@@ -227,7 +249,8 @@
                     if (items.has(i)) items.get(i).shown = true;
                     else if (i !== exit.i && Math.random() < 0.12) items.set(i, { type: 'coin', shown: true, fresh: true });
                     if (exit.i === i) exit.open = true;
-                    addFlame(x, y);
+                    addFlame(x, y); stats.bricks++;
+                    if (b.pierce) continue;
                     break;
                 }
                 // flames destroy uncovered power-ups
@@ -257,6 +280,27 @@
             if (blocked) { b.slide = null; b.slideT = 0; break; }
             b.x = nx; b.y = ny; b.slideT -= 1;
         }
+    }
+
+    /** Ambient weather particle for the current world (pollen, sand, snow, embers). */
+    function spawnAmbient(anywhere) {
+        const w = canvas.width, h = canvas.height, k = Math.max(0, theme);
+        const p = { x: Math.random() * w, y: anywhere ? Math.random() * h : (k === 3 ? h + 5 : -5), r: 1 + Math.random() * 2.5, ph: Math.random() * 7 };
+        p.vx = [8, 45, -10, 5][k] * (0.5 + Math.random()); p.vy = [12, 6, 35, -30][k] * (0.6 + Math.random() * 0.8);
+        p.color = ['255,250,200', '240,210,150', '255,255,255', '255,140,40'][k];
+        return p;
+    }
+
+    /** Mystery box: usually a reward, sometimes a short curse. */
+    function mystery() {
+        const roll = Math.random();
+        const say = (t, c) => floatText(player.x, player.y - 0.5, t, c);
+        if (roll < 0.2) { score += 1000; say('JACKPOT +1000', '#ffd76a'); }
+        else if (roll < 0.4) { player.maxBombs = Math.min(8, player.maxBombs + 1); player.fire = Math.min(8, player.fire + 1); say('BOMB+ FIRE+', '#9ff59f'); }
+        else if (roll < 0.55) { freezeT = 5; say('FREEZE!', '#8fd8ff'); }
+        else if (roll < 0.65) { lives++; say('1UP', '#ff8fa3'); }
+        else if (roll < 0.83) { curse = 'reverse'; curseT = 6; say('REVERSED!', '#ff5a4f'); sfx.die(); }
+        else { curse = 'slow'; curseT = 8; player.speed = 2.5; say('SLOWED!', '#ff5a4f'); sfx.die(); }
     }
 
     function floatText(x, y, text, color = '#ffd76a') {
@@ -291,7 +335,7 @@
         $('mute').textContent = muted ? '🔇' : '🔊';
         const powers = $('powers');
         if (powers && player) {
-            powers.textContent = [player.kick && ITEM_ICON.kick, player.remote && ITEM_ICON.remote, player.shield && ITEM_ICON.shield, player.bombPass && ITEM_ICON.pass].filter(Boolean).join(' ') || '–';
+            powers.textContent = [player.kick && ITEM_ICON.kick, player.remote && ITEM_ICON.remote, player.shield && ITEM_ICON.shield, player.bombPass && ITEM_ICON.pass, player.pierce && ITEM_ICON.pierce, curse && '☠️'].filter(Boolean).join(' ') || '–';
         }
     }
 
@@ -300,9 +344,10 @@
         overlay.classList.remove('hidden');
     }
 
-    function start() {
+    function start(daily = false) {
         if (state === 'menu' || state === 'over') {
-            level = 1; lives = 3; score = 0; player = null;
+            dailySeed = daily === true ? todaySeed() : null;
+            level = 1; lives = 3; score = 0; player = null; stats = newStats();
             buildLevel(); state = 'play';
         } else if (state === 'paused') state = 'play';
         overlay.classList.add('hidden');
@@ -322,6 +367,14 @@
 
     function update(dt) {
         shake = Math.max(0, shake - dt * 40);
+        introT = Math.max(0, introT - dt);
+        for (let n = 0; n < ambient.length; n++) {
+            const a = ambient[n]; a.x += a.vx * dt; a.y += a.vy * dt; a.ph += dt * 2;
+            if (a.y > canvas.height + 10 || a.y < -10 || a.x > canvas.width + 10 || a.x < -10) ambient[n] = spawnAmbient(false);
+        }
+        if (player && state === 'play' && player.moving && player.baseSpeed >= 5.5) trail.push({ x: player.px, y: player.py, t: 0.25 });
+        for (const t of trail) t.t -= dt;
+        trail = trail.filter(t => t.t > 0);
         for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.92; p.vy *= 0.92; p.t -= dt; }
         particles = particles.filter(p => p.t > 0);
         for (const f of floaters) { f.y -= dt * 0.9; f.t -= dt; }
@@ -329,11 +382,11 @@
         if (state === 'dying') {
             stateTimer -= dt;
             if (stateTimer <= 0) {
-                if (lives <= 0) { state = 'over'; submitScore(); showOverlay('Game Over', `Final score: ${score}`, 'Play again'); }
+                if (lives <= 0) { state = 'over'; submitScore(); showOverlay(dailySeed !== null ? 'Daily Over' : 'Game Over', `Score ${score} · Level ${level} · ${stats.kills} kills · ${stats.bricks} bricks · ${stats.coins} coins · best combo x${stats.bestCombo}${stats.bosses ? ` · ${stats.bosses} boss${stats.bosses > 1 ? 'es' : ''}` : ''}`, 'Play again'); }
                 else {
                     player.maxBombs = Math.max(1, player.maxBombs - 1);
                     player.fire = Math.max(2, player.fire - 1);
-                    player.kick = player.remote = player.bombPass = false;
+                    player.kick = player.remote = player.bombPass = player.pierce = false;
                     buildLevel(); state = 'play';
                 }
             }
@@ -360,7 +413,8 @@
 
         // player
         if (stepMover(player, dt)) {
-            const dir = held[held.length - 1];
+            const REV = { up: 'down', down: 'up', left: 'right', right: 'left' };
+            const dir = curse === 'reverse' ? REV[held[held.length - 1]] : held[held.length - 1];
             if (dir && !tryMove(player, dir, false)) {
                 player.dir = dir;
                 const [dx, dy] = DIRS[dir], b = bombAt(player.x + dx, player.y + dy);
@@ -388,7 +442,10 @@
             if (it.type === 'pass') player.bombPass = true;
             if (it.type === 'bomb') player.maxBombs = Math.min(8, player.maxBombs + 1);
             if (it.type === 'fire') player.fire = Math.min(8, player.fire + 1);
-            if (it.type === 'speed') player.speed = player.baseSpeed = Math.min(7, player.speed + 0.75);
+            if (it.type === 'coin') stats.coins++;
+            if (it.type === 'pierce') player.pierce = true;
+            if (it.type === 'mystery') mystery();
+            if (it.type === 'speed') player.baseSpeed = Math.min(7, player.baseSpeed + 0.75); if (curse !== "slow") player.speed = player.baseSpeed;
             if (it.type === 'life') lives++;
             if (it.type === 'coin') score += 50;
             if (it.type === 'freeze') { freezeT = 5; sfx.shield(); }
@@ -414,6 +471,7 @@
         const burning = new Set(flames.map(f => key(f.x, f.y)));
         if (!flames.length) for (const v of items.values()) v.fresh = false;
         freezeT = Math.max(0, freezeT - dt);
+        if (curse && (curseT -= dt) <= 0) { if (curse === 'slow') player.speed = player.baseSpeed; curse = null; floatText(player.x, player.y, 'CURSE LIFTED', '#9ff59f'); }
 
         // enemies
         for (const e of enemies) {
@@ -434,6 +492,7 @@
                 floatText(e.px, e.py, combo > 1 ? `+${gained} x${combo}` : `+${gained}`, combo > 1 ? '#ff9af0' : '#ffd76a');
                 burst(e.px, e.py, `hsl(${e.hue},70%,55%)`, 12, 4);
                 if (e.splitter) e.split = true;
+                stats.kills++; stats.bestCombo = Math.max(stats.bestCombo, combo); if (e.boss) stats.bosses++;
             }
             else if (Math.abs(e.px - player.px) + Math.abs(e.py - player.py) < 0.7) die();
         }
@@ -469,7 +528,10 @@
         for (const b of bombs) drawBomb(b, now);
         for (const f of flames) drawFlame(f);
         for (const e of enemies) drawEnemy(e, now);
+        for (const t of trail) { ctx.globalAlpha = t.t * 1.6; ctx.fillStyle = '#7fb8ff'; ctx.beginPath(); ctx.arc(t.x * T + T / 2, t.y * T + T / 2, 14 * t.t * 4, 0, 7); ctx.fill(); }
+        ctx.globalAlpha = 1;
         drawPlayer(now);
+        drawLighting(now);
         for (const p of particles) {
             ctx.globalAlpha = Math.min(1, p.t * 2); ctx.fillStyle = p.color;
             ctx.fillRect(p.x * T - 3, p.y * T - 3, 6, 6);
@@ -483,8 +545,11 @@
         }
         ctx.globalAlpha = 1;
         ctx.restore();
+        drawVignette();
+        if (introT > 0 && state === 'play') stageCard(introT);
         if (state === 'play' && hurryUp && Math.floor(now / 400) % 2) banner('Hurry up!');
         if (state === 'clear') banner('Stage clear!');
+        if (state === 'play' && curse) { ctx.fillStyle = `rgba(120,0,90,${0.08 + 0.05 * Math.sin(now / 150)})`; ctx.fillRect(0, 0, canvas.width, canvas.height); }
         if (state === 'play' && freezeT > 0) { ctx.fillStyle = `rgba(140,210,255,${0.12 * Math.min(1, freezeT)})`; ctx.fillRect(0, 0, canvas.width, canvas.height); }
         if (state === 'dying' && lives > 0) banner('Ouch!');
     }
@@ -582,7 +647,7 @@
     }
     function drawItem(type, X, Y, now) {
         const bob = 3 * Math.sin(now / 200 + X), cx = X + T / 2, cy = Y + T / 2 + bob;
-        const col = { bomb: '#4a6fa5', fire: '#e8742a', speed: '#2fa3c9', life: '#d6455d', kick: '#8e6bd6', remote: '#3fae6a', shield: '#4fc3e8', pass: '#9a9aae', freeze: '#8fd8ff', coin: '#e0a800' }[type];
+        const col = { bomb: '#4a6fa5', fire: '#e8742a', speed: '#2fa3c9', life: '#d6455d', kick: '#8e6bd6', remote: '#3fae6a', shield: '#4fc3e8', pass: '#9a9aae', freeze: '#8fd8ff', coin: '#e0a800', pierce: '#c94f7c', mystery: '#7a5cff' }[type];
         shadow(X + T / 2, Y + T - 10, 16, 0.25);
         const g = ctx.createLinearGradient(0, cy - 20, 0, cy + 20);
         g.addColorStop(0, '#fff'); g.addColorStop(0.15, col); g.addColorStop(1, '#00000060');
@@ -704,6 +769,49 @@
         }
         if (state === 'dying') { ctx.restore(); ctx.globalAlpha = 1; }
     }
+    /** Warm additive glow from flames and fuses, plus the world's weather. */
+    function drawLighting(now) {
+        ctx.save(); ctx.globalCompositeOperation = 'lighter';
+        for (const f of flames) {
+            const cx = f.x * T + T / 2, cy = f.y * T + T / 2, r = T * 1.6, g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+            g.addColorStop(0, `rgba(255,140,40,${0.18 * f.t / BLAST})`); g.addColorStop(1, 'rgba(255,80,0,0)');
+            ctx.fillStyle = g; ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+        }
+        for (const b of bombs) {
+            const cx = b.x * T + T / 2 + 22, cy = b.y * T + T / 2 - 23, g = ctx.createRadialGradient(cx, cy, 0, cx, cy, 40);
+            g.addColorStop(0, `rgba(255,200,80,${0.22 + 0.08 * Math.sin(now / 60)})`); g.addColorStop(1, 'rgba(255,120,0,0)');
+            ctx.fillStyle = g; ctx.fillRect(cx - 40, cy - 40, 80, 80);
+        }
+        ctx.restore();
+        for (const a of ambient) {
+            ctx.fillStyle = `rgba(${a.color},${0.35 + 0.25 * Math.sin(a.ph)})`;
+            ctx.beginPath(); ctx.arc(a.x + Math.sin(a.ph) * 4, a.y, a.r, 0, 7); ctx.fill();
+        }
+    }
+    let vignette;
+    function drawVignette() {
+        if (!vignette) {
+            const w = canvas.width, h = canvas.height;
+            vignette = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.max(w, h) * 0.75);
+            vignette.addColorStop(0, 'rgba(0,0,0,0)'); vignette.addColorStop(1, 'rgba(0,0,0,.45)');
+        }
+        ctx.fillStyle = vignette; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    /** Slide-in title card at the start of each stage. */
+    function stageCard(t) {
+        const slide = t > 1.6 ? (2 - t) / 0.4 : t < 0.4 ? t / 0.4 : 1, ease = 1 - Math.pow(1 - slide, 3);
+        const w = canvas.width, y = canvas.height * 0.38;
+        ctx.save(); ctx.globalAlpha = ease; ctx.translate((1 - ease) * -80, 0);
+        ctx.fillStyle = 'rgba(10,8,20,.7)'; ctx.fillRect(0, y - 40, w, 80);
+        ctx.fillStyle = '#ffb347'; ctx.fillRect(0, y - 40, w, 3); ctx.fillRect(0, y + 37, w, 3);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.font = '26px "Press Start 2P", system-ui'; ctx.fillStyle = '#ffd76a';
+        ctx.fillText(dailySeed !== null ? `DAILY ${level}` : `STAGE ${level}`, w / 2, y - 8);
+        ctx.font = '12px "Press Start 2P", system-ui'; ctx.fillStyle = '#cfd3ea';
+        ctx.fillText(`${THEMES[Math.max(0, theme)].name.toUpperCase()}${level % 5 === 0 ? ' · BOSS' : ''}`, w / 2, y + 22);
+        ctx.restore();
+    }
+
     function banner(text) {
         const y = canvas.height / 2;
         const g = ctx.createLinearGradient(0, y - 45, 0, y + 45);
@@ -734,8 +842,9 @@
     addEventListener('blur', () => { held.length = 0; });
     function toggleMute() { muted = !muted; store.set('nqbomb.muted', muted ? '1' : '0'); hud(); }
     $('mute').addEventListener('click', toggleMute);
-    $('start').addEventListener('click', start);
-    overlay.addEventListener('touchend', e => { e.preventDefault(); start(); });
+    $('start').addEventListener('click', () => start());
+    $('daily')?.addEventListener('click', e => { e.stopPropagation(); start(true); });
+    overlay.addEventListener('touchend', e => { e.preventDefault(); start(e.target.closest?.('#daily') ? true : false); });
     document.querySelectorAll('[data-dir]').forEach(btn => {
         btn.addEventListener('pointerdown', e => { e.preventDefault(); press(btn.dataset.dir); });
         ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => btn.addEventListener(ev, () => release(btn.dataset.dir)));

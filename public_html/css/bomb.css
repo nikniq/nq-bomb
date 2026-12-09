@@ -175,3 +175,7 @@ canvas { width: 100%; height: auto; display: block; background: #2f6b3a; }
 @media (pointer: coarse) { #touch { display: flex; } }
 #touch .actions { display: flex; align-items: center; gap: 12px; }
 #tdet { background: #2e7d4f !important; border-radius: 50% !important; }
+.flash {
+    margin: 0 auto 16px; max-width: 820px; padding: 10px 14px; border-radius: 8px;
+    background: rgba(63, 174, 106, .15); border: 1px solid rgba(63, 174, 106, .5); color: #b9f5cd; font-size: 14px;
+}

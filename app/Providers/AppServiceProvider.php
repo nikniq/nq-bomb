@@ -26,8 +26,10 @@ class AppServiceProvider extends ServiceProvider
             $socialite->extend('nikniq', function () use ($socialite): NikniqProvider {
                 $config = config('services.nikniq');
 
-                return $socialite->buildProvider(NikniqProvider::class, $config)
+                $provider = $socialite->buildProvider(NikniqProvider::class, $config)
                     ->scopes(array_filter(explode(' ', (string) $config['scopes'])));
+
+                return $config['pkce'] ? $provider->enablePKCE() : $provider;
             });
         });
     }

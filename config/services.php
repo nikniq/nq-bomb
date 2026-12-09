@@ -50,6 +50,7 @@ return [
         'token_path' => env('NIKNIQ_TOKEN_PATH', '/oauth/token'),
         'user_path' => env('NIKNIQ_USER_PATH', '/api/user'),
         'scopes' => env('NIKNIQ_SCOPES', ''),
+        'pkce' => (bool) env('NIKNIQ_PKCE', true),
     ],
 
 ];

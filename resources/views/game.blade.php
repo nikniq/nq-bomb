@@ -19,6 +19,7 @@
                 <h2 id="overlay-title">NQ Bomb</h2>
                 <p id="overlay-text">Clear every enemy, then find the hidden exit. New worlds every 4 levels, a boss every 5th. Chain kills for combos, grab coins, and freeze enemies with ❄️. Watch for portals and splitting slimes!</p>
                 <button id="start" class="btn btn-primary">Press Enter / Tap to start</button>
+                <button id="daily" class="btn">📅 Daily challenge</button>
                 @guest
                     <p class="overlay-note"><a href="{{ route('login') }}">Log in</a> to save your score to the leaderboard.</p>
                 @endguest

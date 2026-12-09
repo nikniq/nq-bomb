@@ -21,6 +21,11 @@ class AuthTest extends TestCase
 
     public function test_login_and_register_pages_render_with_social_buttons(): void
     {
+        config([
+            'services.google.client_id' => 'g', 'services.google.client_secret' => 's',
+            'services.nikniq.client_id' => 'n', 'services.nikniq.client_secret' => 's',
+        ]);
+
         $this->get(route('login'))->assertOk()->assertSee('Google')->assertSee('NikniQ');
         $this->get(route('register'))->assertOk()->assertSee('Create account');
     }
