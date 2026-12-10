@@ -16,7 +16,7 @@
     let grid, bombs, flames, items, enemies, player, exit, particles = [];
     let level = 1, lives = 3, score = 0, state = 'menu', stateTimer = 0;
     let timeLeft = 0, shake = 0, hurryUp = false, floaters = [], combo = 0, comboTimer = 0, theme = -1, freezeT = 0, portals = [];
-    let barrels = new Set(), debris = [], rings = [], toasts = [];
+    let barrels = new Set(), debris = [], rings = [], toasts = [], corpses = [], confetti = [], flash = 0;
     let curse = null, curseT = 0, stats = null, introT = 0, ambient = [], trail = [];
     const newStats = () => ({ kills: 0, bricks: 0, coins: 0, bestCombo: 0, bosses: 0 });
     const STAGE_TIME = 180;
@@ -232,7 +232,7 @@
     function placeBomb() {
         const x = player.x, y = player.y;
         if (bombs.filter(bb => !bb.barrel).length >= player.maxBombs || bombAt(x, y)) return;
-        bombs.push({ x, y, t: FUSE, range: player.fire, remote: player.remote, pierce: player.pierce, slide: null, slideT: 0 });
+        bombs.push({ born: performance.now(), x, y, t: FUSE, range: player.fire, remote: player.remote, pierce: player.pierce, slide: null, slideT: 0 });
         sfx.place();
     }
 
@@ -240,6 +240,7 @@
         bombs.splice(bombs.indexOf(b), 1);
         sfx.boom(); shake = Math.min(12, shake + 6);
         rings.push({ x: b.x, y: b.y, t: 0.45, r: b.range });
+        flash = Math.min(0.35, flash + 0.12 + b.range * 0.015);
         burst(b.x, b.y, '#ffd76a', 14, 5);
         addFlame(b.x, b.y);
         for (const [dx, dy] of Object.values(DIRS)) {
@@ -397,6 +398,11 @@
     function update(dt) {
         shake = Math.max(0, shake - dt * 40);
         introT = Math.max(0, introT - dt);
+        flash = Math.max(0, flash - dt * 1.6);
+        for (const c of corpses) c.t -= dt;
+        corpses = corpses.filter(c => c.t > 0);
+        for (const c of confetti) { c.x += c.vx * dt; c.y += c.vy * dt; c.vy += 9 * dt; c.vx *= 0.98; c.rot += c.vr * dt; c.t -= dt; }
+        confetti = confetti.filter(c => c.t > 0);
         for (const d of debris) { d.x += d.vx * dt; d.y += d.vy * dt; d.vy += 14 * dt; d.rot += d.vr * dt; d.t -= dt; }
         debris = debris.filter(d => d.t > 0);
         for (const g of rings) g.t -= dt;
@@ -491,6 +497,7 @@
         }
         if (exit.open && pi === exit.i && enemies.length === 0) {
             state = 'clear'; stateTimer = 1.5; sfx.clear();
+            for (let n = 0; n < 90; n++) confetti.push({ x: player.px + 0.5, y: player.py + 0.5, vx: (Math.random() - 0.5) * 9, vy: -4 - Math.random() * 6, rot: Math.random() * 7, vr: (Math.random() - 0.5) * 20, t: 1.6, hue: Math.random() * 360 });
             score += Math.max(0, Math.ceil(timeLeft)) * 5; // time bonus
             if (level >= 10) achieve('level10');
             if (!grid.includes(BRICK)) { achieve('demolition'); score += 1000; floatText(player.x, player.y - 0.5, 'DEMOLITION +1000', '#ffd76a'); }
@@ -528,7 +535,7 @@
             else if (burning.has(key(e.x, e.y))) {
                 combo = comboTimer > 0 ? combo + 1 : 1; comboTimer = 0.8;
                 const gained = e.points * combo;
-                e.dead = true; score += gained; sfx.kill(combo);
+                e.dead = true; corpses.push({ e, t: 0.5 }); score += gained; sfx.kill(combo);
                 floatText(e.px, e.py, combo > 1 ? `+${gained} x${combo}` : `+${gained}`, combo > 1 ? '#ff9af0' : '#ffd76a');
                 burst(e.px, e.py, `hsl(${e.hue},70%,55%)`, 12, 4);
                 if (e.splitter) e.split = true;
@@ -568,6 +575,14 @@
         for (const b of bombs) drawBomb(b, now);
         for (const f of flames) drawFlame(f);
         for (const e of enemies) drawEnemy(e, now);
+        for (const c of corpses) {
+            const k = 1 - c.t / 0.5, cx = c.e.px * T + T / 2, base = c.e.py * T + T - 8;
+            ctx.save(); ctx.globalAlpha = c.t * 2;
+            ctx.translate(cx, base); ctx.scale(1 + k * 0.6, Math.max(0.05, 1 - k)); ctx.translate(-cx, -base);
+            if (k < 0.25) ctx.filter = 'brightness(3)';
+            drawEnemy(c.e, now);
+            ctx.restore(); ctx.filter = 'none';
+        }
         for (const t of trail) { ctx.globalAlpha = t.t * 1.6; ctx.fillStyle = '#7fb8ff'; ctx.beginPath(); ctx.arc(t.x * T + T / 2, t.y * T + T / 2, 14 * t.t * 4, 0, 7); ctx.fill(); }
         ctx.globalAlpha = 1;
         drawPlayer(now);
@@ -596,7 +611,18 @@
         }
         ctx.globalAlpha = 1;
         ctx.restore();
+        for (const c of confetti) {
+            ctx.save(); ctx.globalAlpha = Math.min(1, c.t * 2); ctx.translate(c.x * T, c.y * T); ctx.rotate(c.rot);
+            ctx.fillStyle = `hsl(${c.hue},90%,62%)`; ctx.fillRect(-5, -3, 10, 6 * Math.abs(Math.cos(c.rot * 1.7)) + 1);
+            ctx.restore();
+        }
         drawVignette();
+        if (flash > 0) { ctx.fillStyle = `rgba(255,244,214,${flash})`; ctx.fillRect(0, 0, canvas.width, canvas.height); }
+        if (state === 'play' && hurryUp) {
+            const a = 0.25 + 0.2 * Math.sin(now / 180), w = canvas.width, h = canvas.height, edge = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.4, w / 2, h / 2, Math.max(w, h) * 0.72);
+            edge.addColorStop(0, 'rgba(255,30,30,0)'); edge.addColorStop(1, `rgba(255,30,30,${a})`);
+            ctx.fillStyle = edge; ctx.fillRect(0, 0, w, h);
+        }
         toasts.forEach((q, n) => {
             const a = Math.min(1, q.t * 2, (3 - q.t) * 4), w = 300, x = canvas.width - w - 14, y = 14 + n * 58;
             ctx.save(); ctx.globalAlpha = a; ctx.translate((1 - a) * 40, 0);
@@ -733,7 +759,8 @@
     function drawBomb(b, now) {
         const ox = b.slide ? b.slide[0] * Math.min(1, b.slideT) * T : 0, oy = b.slide ? b.slide[1] * Math.min(1, b.slideT) * T : 0;
         const cx = b.x * T + T / 2 + ox, cy = b.y * T + T / 2 + 2 + oy;
-        const urgent = !b.remote && b.t < 0.8, s = 1 + (urgent ? 0.12 : 0.06) * Math.sin(now / (urgent ? 35 : 110));
+        const pop = b.born ? Math.min(1, (now - b.born) / 140) : 1, popS = pop < 1 ? 0.4 + 0.75 * Math.sin(pop * Math.PI / 2) + 0.15 * Math.sin(pop * Math.PI) : 1;
+        const urgent = !b.remote && b.t < 0.8, s = popS * (1 + (urgent ? 0.12 : 0.06) * Math.sin(now / (urgent ? 35 : 110)));
         shadow(cx, cy + 18, 18 * s, 0.35);
         const g = ctx.createRadialGradient(cx - 7, cy - 7, 2, cx, cy, 22 * s);
         g.addColorStop(0, urgent && Math.floor(now / 80) % 2 ? '#ff6b5a' : '#5d6378'); g.addColorStop(0.5, '#1d2030'); g.addColorStop(1, '#07080d');
